@@ -1,0 +1,11 @@
+{
+  "expo": {
+    "name": "CampusPay",
+    "slug": "campuspay-mobile",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "light",
+    "splash": { "backgroundColor": "#F4F6FA" },
+    "android": { "adaptiveIcon": { "backgroundColor": "#2563EB" } }
+  }
+}

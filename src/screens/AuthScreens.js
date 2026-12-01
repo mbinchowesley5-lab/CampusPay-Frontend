@@ -1,0 +1,30 @@
+import React, { useState } from 'react';
+import { Alert, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
+import { Ionicons } from '@expo/vector-icons';
+import { Brand, Field, PrimaryButton } from '../components/ui';
+import { colors } from '../theme';
+
+function AuthFrame({ children }) {
+  return <SafeAreaView style={styles.safe}><KeyboardAvoidingView style={styles.safe} behavior={Platform.OS === 'ios' ? 'padding' : undefined}><ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled"><View style={styles.panel}>{children}</View></ScrollView></KeyboardAvoidingView></SafeAreaView>;
+}
+function SecureFooter() { return <View style={styles.secure}><Ionicons name="shield-checkmark-outline" size={16} color={colors.muted} /><Text style={styles.secureText}>Secure school fee payments</Text></View>; }
+
+export function LoginScreen({ navigation, onLogin }) {
+  const [email, setEmail] = useState(''); const [password, setPassword] = useState(''); const [visible, setVisible] = useState(false); const [error, setError] = useState('');
+  const submit = () => { if (!email.trim() || !password.trim()) { setError('Enter your email address and password to continue.'); return; } setError(''); onLogin(email.trim()); };
+  return <AuthFrame><Brand /><View style={styles.loginIntro}><Text style={styles.authTitle}>Welcome back!</Text><Text style={styles.authSubtitle}>Log in to manage your school fees.</Text></View><Field label="Email address" value={email} onChangeText={setEmail} placeholder="Enter your email address" keyboardType="email-address" /><Field label="Password" value={password} onChangeText={setPassword} placeholder="Enter your password" secureTextEntry={!visible} rightIcon={visible ? 'eye-off-outline' : 'eye-outline'} onRightPress={() => setVisible(!visible)} /><Pressable style={styles.forgot} onPress={() => navigation.navigate('ForgotPassword')}><Text style={styles.link}>Forgot password?</Text></Pressable>{error ? <Text style={styles.error}>{error}</Text> : null}<PrimaryButton title="Login" onPress={submit} /><View style={styles.authSwitch}><Text style={styles.switchText}>New to SchoolPay? </Text><Pressable onPress={() => navigation.navigate('CreateAccount')}><Text style={styles.link}>Create account</Text></Pressable></View><SecureFooter /></AuthFrame>;
+}
+
+export function CreateAccountScreen({ navigation, onCreateAccount }) {
+  const [name, setName] = useState(''); const [email, setEmail] = useState(''); const [password, setPassword] = useState(''); const [visible, setVisible] = useState(false); const [error, setError] = useState('');
+  const submit = () => { if (!name.trim() || !email.trim() || !password.trim()) { setError('Complete each field to continue.'); return; } if (!email.includes('@')) { setError('Enter a valid email address.'); return; } setError(''); onCreateAccount(name.trim(), email.trim()); };
+  return <AuthFrame><Brand /><View style={styles.createIntro}><Text style={styles.authTitle}>Create your account</Text><Text style={styles.authSubtitle}>Enter your details to get started.</Text></View><Field label="Full name" value={name} onChangeText={setName} placeholder="e.g. Marie Etoa" autoCapitalize="words" /><Field label="Email address" value={email} onChangeText={setEmail} placeholder="Enter your email address" keyboardType="email-address" /><Field label="Password" value={password} onChangeText={setPassword} placeholder="Create a password" secureTextEntry={!visible} rightIcon={visible ? 'eye-off-outline' : 'eye-outline'} onRightPress={() => setVisible(!visible)} />{error ? <Text style={styles.error}>{error}</Text> : null}<PrimaryButton title="Create account" onPress={submit} /><View style={styles.authSwitch}><Text style={styles.switchText}>Already have an account? </Text><Pressable onPress={() => navigation.navigate('Login')}><Text style={styles.link}>Login</Text></Pressable></View><SecureFooter /></AuthFrame>;
+}
+
+export function ForgotPasswordScreen({ navigation }) {
+  const [email, setEmail] = useState('');
+  return <AuthFrame><Brand /><View style={styles.createIntro}><Text style={styles.authTitle}>Forgot password?</Text><Text style={styles.authSubtitle}>Enter your email address to continue.</Text></View><Field label="Email address" value={email} onChangeText={setEmail} placeholder="Enter your email address" keyboardType="email-address" /><PrimaryButton title="Continue" onPress={() => email.includes('@') ? Alert.alert('Demo only', 'Password recovery is not connected in this frontend.') : Alert.alert('Email required', 'Enter a valid email address.')} /><Pressable style={styles.backLink} onPress={() => navigation.goBack()}><Ionicons name="arrow-back" size={17} color={colors.blue} /><Text style={styles.link}>Back to login</Text></Pressable><SecureFooter /></AuthFrame>;
+}
+
+const styles = StyleSheet.create({ safe: { flex: 1, backgroundColor: colors.white }, scroll: { flexGrow: 1, justifyContent: 'center', paddingHorizontal: 24, paddingVertical: 28 }, panel: { width: '100%', maxWidth: 440, alignSelf: 'center' }, loginIntro: { marginTop: 74, marginBottom: 34 }, createIntro: { marginTop: 70, marginBottom: 34 }, authTitle: { color: colors.navy, fontSize: 29, lineHeight: 36, fontWeight: '400', letterSpacing: -0.7 }, authSubtitle: { color: colors.muted, fontSize: 13, marginTop: 10 }, forgot: { alignSelf: 'flex-end', marginTop: 0, marginBottom: 24 }, link: { color: colors.blue, fontSize: 13, fontWeight: '600' }, error: { color: colors.red, fontSize: 12, marginBottom: 12 }, authSwitch: { flexDirection: 'row', justifyContent: 'center', alignItems: 'center', marginTop: 24 }, switchText: { color: colors.muted, fontSize: 13 }, secure: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, marginTop: 34 }, secureText: { color: colors.muted, fontSize: 10 }, backLink: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, marginTop: 24 } });

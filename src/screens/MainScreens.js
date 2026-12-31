@@ -1,10 +1,11 @@
-import React, { useMemo, useState } from 'react';
-import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { ActivityIndicator, Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
-import { Avatar, AppCard, OutlineButton, PrimaryButton, SectionTitle, StatusPill } from '../components/ui';
+import { Avatar, AppCard, Field, OutlineButton, PrimaryButton, SectionTitle, StatusPill } from '../components/ui';
 import { account } from '../data';
 import { colors, formatAmount } from '../theme';
+import { initiatePayment, waitForPayment } from '../api';
 
 function Page({ children, contentStyle }) {
   return <SafeAreaView style={styles.safePage} edges={['top']}><ScrollView style={styles.page} contentContainerStyle={[styles.pageContent, contentStyle]} showsVerticalScrollIndicator={false}>{children}</ScrollView></SafeAreaView>;
@@ -44,15 +45,114 @@ export function ProfileScreen({ navigation, user, onLogout }) {
   return <Page><View style={styles.simpleTop}><Text style={styles.centerTitle}>Profile</Text></View><AppCard style={styles.profileCard}><Avatar size={64} /><Text style={styles.profileName}>{user.name}</Text><Text style={styles.profileEmail}>{user.email || 'parent@schoolpay.demo'}</Text><StatusPill label="Verified account" /></AppCard><AppCard style={styles.profileOptions}>{profileOptions.map((option, index) => <Pressable key={option.route} style={[styles.profileOption, index < profileOptions.length - 1 && styles.rowDivider]} onPress={() => navigation.navigate(option.route)}><View style={styles.iconTile}><Ionicons name={option.icon} size={20} color={colors.blue} /></View><View style={styles.flex}><Text style={styles.rowTitle}>{option.title}</Text><Text style={styles.tinyMuted}>{option.detail}</Text></View><Ionicons name="chevron-forward" size={18} color={colors.faint} /></Pressable>)}</AppCard><OutlineButton title="Log out" icon="log-out-outline" onPress={onLogout} /><Text style={styles.homeFooter}>SchoolPay · Secure school payments</Text></Page>;
 }
 
-export function PaymentReviewScreen({ navigation, selectedIds, onPaymentComplete, fees }) {
-  const [method, setMethod] = useState('MTN MoMo'); const selected = fees.filter((f) => selectedIds.includes(f.id)); const amount = selected.reduce((sum, f) => sum + f.amount, 0);
-  const methods = [{ name: 'MTN MoMo', icon: 'phone-portrait-outline' }, { name: 'Orange Money', icon: 'wallet-outline' }, { name: 'Bank card', icon: 'card-outline' }];
-  return <Page><View style={styles.simpleTop}><Pressable onPress={() => navigation.goBack()}><Ionicons name="arrow-back" size={22} color={colors.navy} /></Pressable><Text style={styles.centerTitle}>Review payment</Text><View style={{ width: 22 }} /></View><Text style={styles.detailIntro}>Confirm the fee details and select a demo payment method.</Text><AppCard style={styles.summaryCard}><Text style={styles.rowTitle}>School fees · {account.studentName}</Text>{selected.map((fee) => <View key={fee.id} style={styles.summaryRow}><Text style={styles.cardLabel}>{fee.name}</Text><Text style={styles.summaryValue}>{formatAmount(fee.amount)}</Text></View>)}<View style={styles.summaryRule} /><View style={styles.summaryRow}><Text style={styles.summaryStrong}>Total to pay</Text><Text style={styles.summaryTotal}>{formatAmount(amount)}</Text></View></AppCard><SectionTitle title="Choose a payment method" />{methods.map((item) => <Pressable key={item.name} style={[styles.methodRow, method === item.name && styles.methodSelected]} onPress={() => setMethod(item.name)}><View style={styles.iconTile}><Ionicons name={item.icon} size={20} color={colors.blue} /></View><Text style={styles.rowTitle}>{item.name}</Text><View style={[styles.radio, method === item.name && styles.radioSelected]}>{method === item.name ? <View style={styles.radioDot} /> : null}</View></Pressable>)}<View style={styles.securityNotice}><Ionicons name="information-circle-outline" size={18} color="#55708F" /><Text style={styles.noticeText}>Demo flow only. No payment will be sent or charged.</Text></View><PrimaryButton title="Confirm demo payment" icon="arrow-forward" onPress={() => onPaymentComplete({ amount, method, fees: selected })} />{!amount ? <Text style={styles.smallMuted}>Select at least one fee to continue.</Text> : null}</Page>;
+function friendlyReason(reason = '') {
+  const r = reason.toUpperCase();
+  if (/REJECT|DECLIN|DENIED/.test(r)) return 'The payment request was declined on your phone.';
+  if (/NOT_ENOUGH|INSUFFICIENT|FUNDS/.test(r)) return 'Your MoMo balance is too low for this payment.';
+  if (/TIMEOUT|EXPIRED/.test(r)) return 'The request expired before it was approved.';
+  if (/NOT_FOUND|NOT_ALLOWED/.test(r)) return 'This number cannot make MTN MoMo payments.';
+  return 'The payment was not completed.';
+}
+
+export function PaymentReviewScreen({ navigation, selectedIds, onPaymentComplete, fees, user }) {
+  const [method, setMethod] = useState('MTN MoMo');
+  const [phone, setPhone] = useState('');
+  const [phase, setPhase] = useState('idle'); // idle | starting | waiting
+  const [error, setError] = useState('');
+  const alive = useRef(true);
+  const leaving = useRef(false);
+  const startedRef = useRef(null);
+  const selected = fees.filter((f) => selectedIds.includes(f.id));
+  const amount = selected.reduce((sum, f) => sum + f.amount, 0);
+  const methods = [
+    { name: 'MTN MoMo', icon: 'phone-portrait-outline', available: true },
+    { name: 'Orange Money', icon: 'wallet-outline', available: false },
+    { name: 'Bank card', icon: 'card-outline', available: false },
+  ];
+  const busy = phase !== 'idle';
+
+  useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
+  // Do not let the student leave while a payment is waiting for approval.
+  useEffect(() => navigation.addListener('beforeRemove', (e) => { if (busy && !leaving.current) e.preventDefault(); }), [navigation, busy]);
+
+  const pay = async () => {
+    setError('');
+    if (!phone.trim()) { setError('Enter the MTN MoMo number to charge.'); return; }
+    startedRef.current = null;
+    setPhase('starting');
+    try {
+      const started = await initiatePayment({
+        studentName: account.studentName, email: user?.email || '', phoneNumber: phone,
+        feeIds: selected.map((f) => f.id), amountXAF: amount,
+      });
+      startedRef.current = started.referenceId;
+      if (!alive.current) return;
+      setPhase('waiting');
+      const result = await waitForPayment(started.referenceId, { shouldStop: () => !alive.current });
+      if (!alive.current) return;
+      leaving.current = true;
+      onPaymentComplete({ amount, method, fees: selected, phone, result });
+    } catch (e) {
+      if (!alive.current) return;
+      const ref = startedRef.current;
+      setError(ref ? `We lost contact with the server. Your payment may still go through. Check History before trying again. Reference: ${ref}` : (e.message || 'Payment failed. Please try again.'));
+      setPhase('idle');
+    }
+  };
+
+  return <Page>
+    <View style={styles.simpleTop}>
+      <Pressable onPress={() => navigation.goBack()} disabled={busy}><Ionicons name="arrow-back" size={22} color={busy ? colors.faint : colors.navy} /></Pressable>
+      <Text style={styles.centerTitle}>Review payment</Text><View style={{ width: 22 }} />
+    </View>
+    <Text style={styles.detailIntro}>Confirm the fee details, then enter the MTN MoMo number that will pay.</Text>
+    <AppCard style={styles.summaryCard}>
+      <Text style={styles.rowTitle}>School fees · {account.studentName}</Text>
+      {selected.map((fee) => <View key={fee.id} style={styles.summaryRow}><Text style={styles.cardLabel}>{fee.name}</Text><Text style={styles.summaryValue}>{formatAmount(fee.amount)}</Text></View>)}
+      <View style={styles.summaryRule} />
+      <View style={styles.summaryRow}><Text style={styles.summaryStrong}>Total to pay</Text><Text style={styles.summaryTotal}>{formatAmount(amount)}</Text></View>
+    </AppCard>
+    <SectionTitle title="Choose a payment method" />
+    {methods.map((item) => (
+      <Pressable key={item.name} disabled={busy || !item.available} style={[styles.methodRow, method === item.name && styles.methodSelected, !item.available && { opacity: 0.5 }]} onPress={() => setMethod(item.name)}>
+        <View style={styles.iconTile}><Ionicons name={item.icon} size={20} color={colors.blue} /></View>
+        <Text style={styles.rowTitle}>{item.name}{item.available ? '' : '  (coming soon)'}</Text>
+        <View style={[styles.radio, method === item.name && styles.radioSelected]}>{method === item.name ? <View style={styles.radioDot} /> : null}</View>
+      </Pressable>
+    ))}
+    <Field label="MTN MoMo number" value={phone} onChangeText={setPhone} placeholder="e.g. 670 00 00 01" keyboardType="phone-pad" />
+    {phase === 'waiting' ? (
+      <View style={styles.securityNotice}>
+        <ActivityIndicator color={colors.blue} />
+        <Text style={styles.noticeText}>Check your phone for the MTN MoMo prompt and enter your PIN to approve. No prompt? Dial *126# to approve the pending payment.</Text>
+      </View>
+    ) : (
+      <View style={styles.securityNotice}><Ionicons name="information-circle-outline" size={18} color="#55708F" /><Text style={styles.noticeText}>You will get a MoMo prompt on this number to approve the payment.</Text></View>
+    )}
+    {error ? <Text style={[styles.smallMuted, { color: colors.red, marginBottom: 10 }]}>{error}</Text> : null}
+    <PrimaryButton title={phase === 'starting' ? 'Sending request…' : phase === 'waiting' ? 'Waiting for approval…' : 'Pay now'} icon={busy ? undefined : 'arrow-forward'} disabled={busy || !amount} onPress={pay} />
+    {!amount ? <Text style={styles.smallMuted}>Select at least one fee to continue.</Text> : null}
+  </Page>;
 }
 
 export function PaymentResultScreen({ route, navigation }) {
   const { payment } = route.params;
-  return <Page contentStyle={styles.resultPage}><View style={styles.successIcon}><Ionicons name="checkmark" size={34} color={colors.green} /></View><Text style={styles.resultTitle}>Payment successful</Text><Text style={styles.resultSub}>This is a simulated confirmation. No money was transferred.</Text><AppCard style={styles.resultCard}><View style={styles.summaryRow}><Text style={styles.cardLabel}>Amount paid</Text><Text style={styles.summaryTotal}>{formatAmount(payment.amount)}</Text></View><View style={styles.summaryRow}><Text style={styles.cardLabel}>Payment method</Text><Text style={styles.summaryValue}>{payment.method}</Text></View><View style={styles.summaryRow}><Text style={styles.cardLabel}>Reference</Text><Text style={styles.summaryValue}>{payment.reference}</Text></View><View style={styles.summaryRow}><Text style={styles.cardLabel}>Status</Text><StatusPill label="Successful" /></View></AppCard><PrimaryButton title="Back to home" onPress={() => navigation.navigate('MainTabs', { screen: 'Home' })} /></Page>;
+  const status = payment.status || 'Successful';
+  const ok = status === 'Successful'; const pending = status === 'Pending';
+  const tint = ok ? colors.greenTint : pending ? '#FFF5DF' : colors.redTint;
+  const tone = ok ? colors.green : pending ? '#A76A00' : colors.red;
+  return <Page contentStyle={styles.resultPage}>
+    <View style={[styles.successIcon, { backgroundColor: tint }]}><Ionicons name={ok ? 'checkmark' : pending ? 'time-outline' : 'close'} size={34} color={tone} /></View>
+    <Text style={styles.resultTitle}>{ok ? 'Payment successful' : pending ? 'Payment pending' : 'Payment failed'}</Text>
+    <Text style={styles.resultSub}>{ok ? 'Your MTN MoMo payment was confirmed. A receipt is in your history.' : pending ? 'We have not received your approval yet. If you approved it, do not pay again: keep the reference below and show it at the school office.' : `${friendlyReason(payment.reason)} You were not charged.`}</Text>
+    <AppCard style={styles.resultCard}>
+      <View style={styles.summaryRow}><Text style={styles.cardLabel}>Amount</Text><Text style={styles.summaryTotal}>{formatAmount(payment.amount)}</Text></View>
+      <View style={styles.summaryRow}><Text style={styles.cardLabel}>Payment method</Text><Text style={styles.summaryValue}>{payment.method}</Text></View>
+      <View style={styles.summaryRow}><Text style={styles.cardLabel}>{payment.transactionId ? 'MTN transaction ID' : 'Reference'}</Text><Text style={styles.summaryValue}>{payment.reference}</Text></View>
+      <View style={styles.summaryRow}><Text style={styles.cardLabel}>Status</Text><StatusPill label={status} pending={!ok} /></View>
+    </AppCard>
+    <PrimaryButton title="Back to home" onPress={() => navigation.navigate('MainTabs', { screen: 'Home' })} />
+  </Page>;
 }
 
 export function ProfileDetailScreen({ route, navigation, user }) {
